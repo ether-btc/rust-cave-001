@@ -899,18 +899,28 @@ fn apply_caveman_rules(text: &str, strategy: Option<&HashSet<&str>>) -> PyResult
             result = enforce_word_limit(&result);
         }
 
-        // Check logical completeness (at least 2 words)
-        let min_words = 2;
-        let word_count = result.split_whitespace().count();
-        if word_count < min_words {
-            return Err(crate::error::CompressionError::TooShort(result).into_pyerr());
+        // F1: a sentence that compresses to fewer than 2 words (a heading,
+        // "Go.", an emoji-only line) passes through instead of aborting the
+        // whole call. Fully empty results are dropped so the join below
+        // cannot produce degenerate spacing.
+        if !result.trim().is_empty() {
+            processed_sentences.push(result);
         }
-
-        processed_sentences.push(result);
     }
 
     // Join sentences back together
-    Ok(processed_sentences.join(" "))
+    let joined = processed_sentences.join(" ");
+
+    // Check logical completeness (at least 2 words) on the WHOLE result:
+    // a too-short WHOLE document still raises as before, but a single short
+    // sentence inside a larger document no longer aborts the call (F1).
+    let min_words = 2;
+    let word_count = joined.split_whitespace().count();
+    if word_count < min_words {
+        return Err(crate::error::CompressionError::TooShort(joined).into_pyerr());
+    }
+
+    Ok(joined)
 }
 
 /// Full-pipeline compress — all 9 rules (default, unchanged behavior).
@@ -1428,6 +1438,43 @@ mod tests {
         assert!(
             err_msg.contains("Input too large"),
             "Error should mention size limit: {err_msg}"
+        );
+    }
+
+    // F1 regression: a short sentence (heading, one-word line, emoji line)
+    // must NOT abort the whole call. WP2 audit RED test.
+    #[test]
+    fn test_compress_short_headline_preserved() {
+        let doc = "Overview. The database needs an index because the queries are too slow.";
+        let out =
+            compress(doc).expect("a one-word headline inside a document must not abort compress");
+        assert!(
+            out.to_lowercase().contains("overview"),
+            "headline content must survive: {out:?}"
+        );
+        assert!(
+            out.to_lowercase().contains("database"),
+            "body content must survive: {out:?}"
+        );
+
+        // Same contract for the adaptive entry point (shared pipeline).
+        let out_adaptive =
+            compress_adaptive(doc).expect("a one-word headline must not abort compress_adaptive");
+        assert!(
+            out_adaptive.to_lowercase().contains("database"),
+            "body content must survive adaptive path: {out_adaptive:?}"
+        );
+    }
+
+    // F1 scope guard: a too-short WHOLE document still raises TooShort.
+    #[test]
+    fn test_compress_whole_document_too_short_still_raises() {
+        let result = compress("Go.");
+        assert!(result.is_err(), "single-word document must still raise");
+        let err_msg = result.unwrap_err().to_string();
+        assert!(
+            err_msg.contains("too short"),
+            "Error should mention short text: {err_msg}"
         );
     }
 }
