@@ -340,7 +340,10 @@ fn normalize_present_tense(text: &str) -> PyResult<String> {
                     // Not doubled: "worked" → "work" (no change needed)
                     // Check for doubled consonant before "ed": stopped, slipped, grabbed
                     // Pattern: [consonant][same-consonant]ed → remove one consonant
-                    if stem.len() >= 2 {
+                    // F2: guard on CHAR count, not byte length — a stem of one
+                    // multibyte char (e.g. "éed" → stem "é") has byte len >= 2
+                    // but only 1 char, and nth_back(1) below would unwrap None.
+                    if stem.chars().count() >= 2 {
                         let last = stem.chars().last().unwrap();
                         let second_last = stem.chars().nth_back(1).unwrap();
                         // If last two chars are same consonant, remove one
@@ -1476,5 +1479,23 @@ mod tests {
             err_msg.contains("too short"),
             "Error should mention short text: {err_msg}"
         );
+    }
+
+    // F2 regression: a word whose "ed"-stripped stem is a single multibyte
+    // char (byte-len >= 2 but char count 1) must not panic. Pre-fix this
+    // panicked at `stem.chars().nth_back(1).unwrap()` (WP2 audit RED test).
+    #[test]
+    fn test_normalize_present_tense_multibyte_stem() {
+        let out =
+            normalize_present_tense("éed").expect("single-multibyte-char stem must not panic");
+        assert_eq!(
+            out, "é",
+            "stem shorter than 2 chars must pass through unchanged"
+        );
+
+        // Entry-point level: the full pipeline must not panic either.
+        let doc = compress("The report was finished. éed status unknown")
+            .expect("document containing a multibyte-stem word must not panic");
+        assert!(!doc.is_empty(), "expected non-empty compressed output");
     }
 }
