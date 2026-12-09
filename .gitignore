@@ -69,3 +69,6 @@ repomix_digest.md
 # checkout, so committing it would create spurious churn for every
 # contributor.
 uv.lock
+
+# Stray local temp files (e.g. .hermes-tmp.533264) — never track these
+.hermes-tmp.*
