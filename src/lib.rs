@@ -722,13 +722,28 @@ fn enforce_word_limit(text: &str) -> String {
         return text.to_string();
     }
 
+    // F4: a truncated sentence loses the terminal punctuation (it was
+    // attached to a dropped word), which merges two sentences into a run-on
+    // at the join. Remember it and re-attach it to the truncated result.
+    let terminal = text
+        .trim_end()
+        .chars()
+        .last()
+        .filter(|c| matches!(c, '.' | '!' | '?'));
+    let with_terminal = |s: &str| -> String {
+        match terminal {
+            Some(c) if !s.ends_with(c) => format!("{s}{c}"),
+            _ => s.to_string(),
+        }
+    };
+
     // Try to split on commas first
     if text.contains(',') {
         // Take the first clause (before the first comma)
         if let Some((first_part, _)) = text.split_once(',') {
             let first_words: Vec<&str> = first_part.split_whitespace().collect();
             if first_words.len() >= 2 && first_words.len() <= 5 {
-                return first_part.trim().to_string();
+                return with_terminal(first_part.trim());
             }
         }
     }
@@ -743,7 +758,7 @@ fn enforce_word_limit(text: &str) -> String {
         }
     }
 
-    result_words.join(" ")
+    with_terminal(&result_words.join(" "))
 }
 
 /// Handle pronoun ambiguity (SPEC Rule 8)
@@ -1497,5 +1512,20 @@ mod tests {
         let doc = compress("The report was finished. éed status unknown")
             .expect("document containing a multibyte-stem word must not panic");
         assert!(!doc.is_empty(), "expected non-empty compressed output");
+    }
+
+    // F4 regression: word-limit truncation must keep the truncated sentence's
+    // terminal punctuation; pre-fix it was attached to a dropped word and two
+    // sentences merged into a run-on at the join. WP2 audit RED test.
+    #[test]
+    fn test_word_limit_preserves_sentence_boundary() {
+        let out = compress("The 404 error appears on 3 endpoints. Fix it now.")
+            .expect("compress must succeed on this document");
+        let terminators = out.chars().filter(|c| matches!(c, '.' | '!' | '?')).count();
+        assert_eq!(
+            terminators, 2,
+            "expected exactly 2 sentence terminators, got {terminators} in {out:?}"
+        );
+        assert!(out.contains("404"), "content must survive: {out:?}");
     }
 }
