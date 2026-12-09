@@ -575,7 +575,9 @@ fn expand_contractions(text: &str) -> String {
             ("gimme", "give me"),
             ("dunno", "do not know"),
             ("cmon", "come on"),
-            ("cos", "because"),
+            // F6: ("cos", "because") removed — "cos" is the cosine function
+            // in math text; expanding it to "because" made
+            // eliminate_connectives delete it entirely.
         ];
         PAIRS
             .iter()
@@ -1571,5 +1573,23 @@ mod tests {
             out.contains("classify"),
             "classified must not corrupt to classifi: {out:?}"
         );
+    }
+
+    // F6 regression: the informal "cos" must not expand to "because" —
+    // eliminate_connectives then deletes it, silently removing the cosine
+    // function from math text. WP2 audit RED test.
+    #[test]
+    fn test_compress_preserves_cos() {
+        // Unit level: expand_contractions must leave the word untouched.
+        assert_eq!(
+            expand_contractions("Compute cos of theta"),
+            "Compute cos of theta",
+            "cos must not expand to because"
+        );
+
+        // Pipeline level: the cosine function must survive compression.
+        let out = compress_adaptive("Compute cos of theta. The function is fast.")
+            .expect("compress_adaptive must not fail");
+        assert!(out.contains("cos"), "cosine must survive, got {out:?}");
     }
 }
