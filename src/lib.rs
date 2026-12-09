@@ -313,6 +313,15 @@ fn normalize_present_tense(text: &str) -> PyResult<String> {
                 // Handle "eed" words: only strip if stem is long enough (e.g., "agreed" → "agree")
                 let skip_eed = lower.ends_with("eed") && stem.len() < 4;
                 if !skip_eed {
+                    // F5: regular "-ied" pasts restore to "-y" ("classified" →
+                    // "classify", "studied" → "study"). The stem must keep >= 3
+                    // chars so "tied"/"died"/"lied" (bases end in "-ie") keep
+                    // the pre-existing pass-through behavior.
+                    if lower.ends_with("ied") && stem.chars().count() >= 3 {
+                        let base = &stem[..stem.len() - 1];
+                        return format!("{base}y");
+                    }
+
                     // For words like "included", "provided", "decided":
                     // The base form ends in "e" (include, provide, decide).
                     // Stripping "ed" loses too much ("includ"). Try stripping "d" instead.
@@ -326,8 +335,14 @@ fn normalize_present_tense(text: &str) -> PyResult<String> {
                     };
                     let is_vowel = |c: char| -> bool { matches!(c, 'a' | 'e' | 'i' | 'o' | 'u') };
 
-                    if (lower.ends_with("ded") && is_vowel(second_last))
-                        || (lower.ends_with("ted") && is_vowel(second_last))
+                    // F5: stems ending in "-eed" ("succeeded", "proceeded",
+                    // "exceeded") have a base ending in "-d" that takes "-ed",
+                    // so the full "ed" strip is already correct — do NOT take
+                    // the ded-vowel path, which would leave "...ede".
+                    let stem_is_eed = stem.ends_with("eed");
+                    if !stem_is_eed
+                        && ((lower.ends_with("ded") && is_vowel(second_last))
+                            || (lower.ends_with("ted") && is_vowel(second_last)))
                     {
                         let e_stem = &lower[..lower.len() - 1]; // strip "d" not "ed"
                         if e_stem.len() >= 2 {
@@ -346,10 +361,13 @@ fn normalize_present_tense(text: &str) -> PyResult<String> {
                     if stem.chars().count() >= 2 {
                         let last = stem.chars().last().unwrap();
                         let second_last = stem.chars().nth_back(1).unwrap();
-                        // If last two chars are same consonant, remove one
+                        // If last two chars are same consonant, remove one.
+                        // F5: never un-double s/z — English never doubles s/z
+                        // before "-ed", so "missed"/"crossed"/"fizzed" carry
+                        // genuine "ss"/"zz" stems that must survive intact.
                         if last == second_last
                             && last.is_ascii_lowercase()
-                            && !matches!(last, 'a' | 'e' | 'i' | 'o' | 'u')
+                            && !matches!(last, 'a' | 'e' | 'i' | 'o' | 'u' | 's' | 'z')
                         {
                             return stem[..stem.len() - 1].to_string();
                         }
@@ -1527,5 +1545,31 @@ mod tests {
             "expected exactly 2 sentence terminators, got {terminators} in {out:?}"
         );
         assert!(out.contains("404"), "content must survive: {out:?}");
+    }
+
+    // F5 regression: the regular-verb stem heuristics must not corrupt words.
+    // Pre-fix: classified->classifi, missed->mis, crossed->cros,
+    // succeeded->succeede (WP2 audit RED test).
+    #[test]
+    fn test_regular_verb_base_forms_preserved() {
+        // Single-word round-trips to the base form.
+        for (past, base) in [
+            ("classified", "classify"),
+            ("missed", "miss"),
+            ("crossed", "cross"),
+            ("succeeded", "succeed"),
+        ] {
+            let out = normalize_present_tense(past)
+                .unwrap_or_else(|e| panic!("normalize_present_tense({past}) failed: {e}"));
+            assert_eq!(out, base, "npt({past}) = {out:?} (expected {base:?})");
+        }
+
+        // Sentence level, mirroring the WP2 probe.
+        let out = normalize_present_tense("The tool classified the document.")
+            .expect("normalize must not fail");
+        assert!(
+            out.contains("classify"),
+            "classified must not corrupt to classifi: {out:?}"
+        );
     }
 }
