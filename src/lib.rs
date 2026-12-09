@@ -127,9 +127,19 @@ pub fn estimate_tokens(text: &str) -> PyResult<usize> {
 pub fn get_stats(compressed: &[u8], original: &[u8]) -> PyResult<Py<PyAny>> {
     let original_size = original.len() as f64;
     let compressed_size = compressed.len() as f64;
-    let ratio = original_size / compressed_size;
+    // F8: zero denominators must yield finite 0.0, not NaN / -Infinity
+    // (downstream json.dumps(..., allow_nan=False) would raise on them).
+    let ratio = if compressed_size > 0.0 {
+        original_size / compressed_size
+    } else {
+        0.0
+    };
     let saved = original_size - compressed_size;
-    let percentage = (saved / original_size) * 100.0;
+    let percentage = if original_size > 0.0 {
+        (saved / original_size) * 100.0
+    } else {
+        0.0
+    };
 
     Python::attach(|py| {
         let dict = pyo3::types::PyDict::new(py);
@@ -1591,5 +1601,48 @@ mod tests {
         let out = compress_adaptive("Compute cos of theta. The function is fast.")
             .expect("compress_adaptive must not fail");
         assert!(out.contains("cos"), "cosine must survive, got {out:?}");
+    }
+
+    // F8 regression: get_stats must return FINITE values when a denominator
+    // is zero; pre-fix ratio/saved_percent were NaN or -Infinity, which
+    // json.dumps(..., allow_nan=False) downstream would reject. WP2 audit
+    // RED test.
+    #[test]
+    fn test_get_stats_empty_inputs() {
+        Python::attach(|py| {
+            // Both empty: ratio and saved_percent were NaN pre-fix.
+            let stats = get_stats(b"", b"").expect("get_stats must not fail");
+            let ratio: f64 = stats
+                .bind(py)
+                .get_item("ratio")
+                .expect("ratio key present")
+                .extract()
+                .expect("ratio is f64");
+            let saved_percent: f64 = stats
+                .bind(py)
+                .get_item("saved_percent")
+                .expect("saved_percent key present")
+                .extract()
+                .expect("saved_percent is f64");
+            assert!(ratio.is_finite(), "ratio must be finite, got {ratio}");
+            assert!(
+                saved_percent.is_finite(),
+                "saved_percent must be finite, got {saved_percent}"
+            );
+
+            // Non-empty compressed, empty original: saved_percent was
+            // -Infinity pre-fix.
+            let stats = get_stats(b"abc", b"").expect("get_stats must not fail");
+            let saved_percent: f64 = stats
+                .bind(py)
+                .get_item("saved_percent")
+                .expect("saved_percent key present")
+                .extract()
+                .expect("saved_percent is f64");
+            assert!(
+                saved_percent.is_finite(),
+                "saved_percent must be finite, got {saved_percent}"
+            );
+        });
     }
 }
