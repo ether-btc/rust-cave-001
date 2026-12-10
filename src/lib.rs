@@ -1567,7 +1567,15 @@ mod tests {
             terminators, 2,
             "expected exactly 2 sentence terminators, got {terminators} in {out:?}"
         );
-        assert!(out.contains("404"), "content must survive: {out:?}");
+        // F4b: assert CONTENT survives, not only the terminators. The
+        // pronoun "it" is deliberately not asserted: F7 (pronoun resolution)
+        // is out of scope.
+        for word in ["404", "error", "appears", "endpoints", "Fix", "now"] {
+            assert!(out.contains(word), "{word:?} must survive: {out:?}");
+        }
+        let first = out.find("404").expect("404 present");
+        let second = out.find("Fix").expect("Fix present");
+        assert!(first < second, "sentence order must be preserved: {out:?}");
     }
 
     // F5 regression: the regular-verb stem heuristics must not corrupt words.
