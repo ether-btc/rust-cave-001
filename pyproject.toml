@@ -28,8 +28,10 @@ classifiers = [
 requires-python = ">=3.10"
 
 [project.optional-dependencies]
-mcp = ["mcp>=1.0.0"]
-dev = ["pytest>=7.0", "pytest-asyncio>=0.21", "mcp>=1.0.0"]
+# F3: mcp pinned <2 — mcp 2.0.0 removed mcp.server.fastmcp, which the
+# shipped MCP server imports (caveman-mcp would exit 1 on a 2.x install).
+mcp = ["mcp>=1.0.0,<2"]
+dev = ["pytest>=7.0", "pytest-asyncio>=0.21", "mcp>=1.0.0,<2"]
 
 [project.scripts]
 caveman-mcp = "mcp_server.server:main"

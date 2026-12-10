@@ -127,9 +127,19 @@ pub fn estimate_tokens(text: &str) -> PyResult<usize> {
 pub fn get_stats(compressed: &[u8], original: &[u8]) -> PyResult<Py<PyAny>> {
     let original_size = original.len() as f64;
     let compressed_size = compressed.len() as f64;
-    let ratio = original_size / compressed_size;
+    // F8: zero denominators must yield finite 0.0, not NaN / -Infinity
+    // (downstream json.dumps(..., allow_nan=False) would raise on them).
+    let ratio = if compressed_size > 0.0 {
+        original_size / compressed_size
+    } else {
+        0.0
+    };
     let saved = original_size - compressed_size;
-    let percentage = (saved / original_size) * 100.0;
+    let percentage = if original_size > 0.0 {
+        (saved / original_size) * 100.0
+    } else {
+        0.0
+    };
 
     Python::attach(|py| {
         let dict = pyo3::types::PyDict::new(py);
@@ -313,6 +323,15 @@ fn normalize_present_tense(text: &str) -> PyResult<String> {
                 // Handle "eed" words: only strip if stem is long enough (e.g., "agreed" → "agree")
                 let skip_eed = lower.ends_with("eed") && stem.len() < 4;
                 if !skip_eed {
+                    // F5: regular "-ied" pasts restore to "-y" ("classified" →
+                    // "classify", "studied" → "study"). The stem must keep >= 3
+                    // chars so "tied"/"died"/"lied" (bases end in "-ie") keep
+                    // the pre-existing pass-through behavior.
+                    if lower.ends_with("ied") && stem.chars().count() >= 3 {
+                        let base = &stem[..stem.len() - 1];
+                        return format!("{base}y");
+                    }
+
                     // For words like "included", "provided", "decided":
                     // The base form ends in "e" (include, provide, decide).
                     // Stripping "ed" loses too much ("includ"). Try stripping "d" instead.
@@ -326,8 +345,14 @@ fn normalize_present_tense(text: &str) -> PyResult<String> {
                     };
                     let is_vowel = |c: char| -> bool { matches!(c, 'a' | 'e' | 'i' | 'o' | 'u') };
 
-                    if (lower.ends_with("ded") && is_vowel(second_last))
-                        || (lower.ends_with("ted") && is_vowel(second_last))
+                    // F5: stems ending in "-eed" ("succeeded", "proceeded",
+                    // "exceeded") have a base ending in "-d" that takes "-ed",
+                    // so the full "ed" strip is already correct — do NOT take
+                    // the ded-vowel path, which would leave "...ede".
+                    let stem_is_eed = stem.ends_with("eed");
+                    if !stem_is_eed
+                        && ((lower.ends_with("ded") && is_vowel(second_last))
+                            || (lower.ends_with("ted") && is_vowel(second_last)))
                     {
                         let e_stem = &lower[..lower.len() - 1]; // strip "d" not "ed"
                         if e_stem.len() >= 2 {
@@ -340,15 +365,29 @@ fn normalize_present_tense(text: &str) -> PyResult<String> {
                     // Not doubled: "worked" → "work" (no change needed)
                     // Check for doubled consonant before "ed": stopped, slipped, grabbed
                     // Pattern: [consonant][same-consonant]ed → remove one consonant
-                    if stem.len() >= 2 {
+                    // F2: guard on CHAR count, not byte length — a stem of one
+                    // multibyte char (e.g. "éed" → stem "é") has byte len >= 2
+                    // but only 1 char, and nth_back(1) below would unwrap None.
+                    if stem.chars().count() >= 2 {
                         let last = stem.chars().last().unwrap();
                         let second_last = stem.chars().nth_back(1).unwrap();
                         // If last two chars are same consonant, remove one
+                        // ("stopped" -> "stop").
                         if last == second_last
                             && last.is_ascii_lowercase()
                             && !matches!(last, 'a' | 'e' | 'i' | 'o' | 'u')
                         {
-                            return stem[..stem.len() - 1].to_string();
+                            let base = &stem[..stem.len() - 1];
+                            // F5b: "ssed"/"zzed" is ambiguous from the surface
+                            // form alone: "missed" = miss + ed, but "gassed" =
+                            // gas + sed; "fizzed" = fizz + ed, but "quizzed" =
+                            // quiz + zed. Default to keeping the doubled stem
+                            // (right for miss/cross/pass/buzz/fizz/...); only
+                            // these short CVC bases really double a single s/z.
+                            if matches!(last, 's' | 'z') && !matches!(base, "gas" | "quiz") {
+                                return stem.to_string();
+                            }
+                            return base.to_string();
                         }
                     }
                     return stem.to_string();
@@ -554,7 +593,9 @@ fn expand_contractions(text: &str) -> String {
             ("gimme", "give me"),
             ("dunno", "do not know"),
             ("cmon", "come on"),
-            ("cos", "because"),
+            // F6: ("cos", "because") removed — "cos" is the cosine function
+            // in math text; expanding it to "because" made
+            // eliminate_connectives delete it entirely.
         ];
         PAIRS
             .iter()
@@ -719,13 +760,28 @@ fn enforce_word_limit(text: &str) -> String {
         return text.to_string();
     }
 
+    // F4: a truncated sentence loses the terminal punctuation (it was
+    // attached to a dropped word), which merges two sentences into a run-on
+    // at the join. Remember it and re-attach it to the truncated result.
+    let terminal = text
+        .trim_end()
+        .chars()
+        .last()
+        .filter(|c| matches!(c, '.' | '!' | '?'));
+    let with_terminal = |s: &str| -> String {
+        match terminal {
+            Some(c) if !s.ends_with(c) => format!("{s}{c}"),
+            _ => s.to_string(),
+        }
+    };
+
     // Try to split on commas first
     if text.contains(',') {
         // Take the first clause (before the first comma)
         if let Some((first_part, _)) = text.split_once(',') {
             let first_words: Vec<&str> = first_part.split_whitespace().collect();
             if first_words.len() >= 2 && first_words.len() <= 5 {
-                return first_part.trim().to_string();
+                return with_terminal(first_part.trim());
             }
         }
     }
@@ -740,7 +796,7 @@ fn enforce_word_limit(text: &str) -> String {
         }
     }
 
-    result_words.join(" ")
+    with_terminal(&result_words.join(" "))
 }
 
 /// Handle pronoun ambiguity (SPEC Rule 8)
@@ -855,8 +911,8 @@ fn apply_caveman_rules(text: &str, strategy: Option<&HashSet<&str>>) -> PyResult
     }
     let mut processed_sentences = Vec::new();
 
-    for sentence in sentences {
-        let mut result = sentence;
+    for sentence in &sentences {
+        let mut result = sentence.clone();
 
         // Contraction expansion — runs first so pipeline processes full forms
         if strategy.is_none_or(|s| s.contains("expand_contractions")) {
@@ -899,18 +955,31 @@ fn apply_caveman_rules(text: &str, strategy: Option<&HashSet<&str>>) -> PyResult
             result = enforce_word_limit(&result);
         }
 
-        // Check logical completeness (at least 2 words)
-        let min_words = 2;
-        let word_count = result.split_whitespace().count();
-        if word_count < min_words {
-            return Err(crate::error::CompressionError::TooShort(result).into_pyerr());
+        // F1: a sentence that compresses to fewer than 2 words (a heading,
+        // "Go.", an emoji-only line) passes through instead of aborting the
+        // whole call. F1b: a sentence that compresses to NOTHING keeps its
+        // original text instead of being dropped (dropping it lost content
+        // and could even make the whole-document check below raise).
+        if result.trim().is_empty() {
+            processed_sentences.push(sentence.clone());
+        } else {
+            processed_sentences.push(result);
         }
-
-        processed_sentences.push(result);
     }
 
     // Join sentences back together
-    Ok(processed_sentences.join(" "))
+    let joined = processed_sentences.join(" ");
+
+    // Check logical completeness (at least 2 words) on the WHOLE result:
+    // a too-short WHOLE document still raises as before, but a single short
+    // sentence inside a larger document no longer aborts the call (F1).
+    let min_words = 2;
+    let word_count = joined.split_whitespace().count();
+    if word_count < min_words {
+        return Err(crate::error::CompressionError::TooShort(joined).into_pyerr());
+    }
+
+    Ok(joined)
 }
 
 /// Full-pipeline compress — all 9 rules (default, unchanged behavior).
@@ -1428,6 +1497,194 @@ mod tests {
         assert!(
             err_msg.contains("Input too large"),
             "Error should mention size limit: {err_msg}"
+        );
+    }
+
+    // F1 regression: a short sentence (heading, one-word line, emoji line)
+    // must NOT abort the whole call. WP2 audit RED test.
+    #[test]
+    fn test_compress_short_headline_preserved() {
+        let doc = "Overview. The database needs an index because the queries are too slow.";
+        let out =
+            compress(doc).expect("a one-word headline inside a document must not abort compress");
+        assert!(
+            out.to_lowercase().contains("overview"),
+            "headline content must survive: {out:?}"
+        );
+        assert!(
+            out.to_lowercase().contains("database"),
+            "body content must survive: {out:?}"
+        );
+
+        // Same contract for the adaptive entry point (shared pipeline).
+        let out_adaptive =
+            compress_adaptive(doc).expect("a one-word headline must not abort compress_adaptive");
+        assert!(
+            out_adaptive.to_lowercase().contains("database"),
+            "body content must survive adaptive path: {out_adaptive:?}"
+        );
+    }
+
+    // F1 scope guard: a too-short WHOLE document still raises TooShort.
+    #[test]
+    fn test_compress_whole_document_too_short_still_raises() {
+        let result = compress("Go.");
+        assert!(result.is_err(), "single-word document must still raise");
+        let err_msg = result.unwrap_err().to_string();
+        assert!(
+            err_msg.contains("too short"),
+            "Error should mention short text: {err_msg}"
+        );
+    }
+
+    // F2 regression: a word whose "ed"-stripped stem is a single multibyte
+    // char (byte-len >= 2 but char count 1) must not panic. Pre-fix this
+    // panicked at `stem.chars().nth_back(1).unwrap()` (WP2 audit RED test).
+    #[test]
+    fn test_normalize_present_tense_multibyte_stem() {
+        let out =
+            normalize_present_tense("éed").expect("single-multibyte-char stem must not panic");
+        assert_eq!(
+            out, "é",
+            "stem shorter than 2 chars must pass through unchanged"
+        );
+
+        // Entry-point level: the full pipeline must not panic either.
+        let doc = compress("The report was finished. éed status unknown")
+            .expect("document containing a multibyte-stem word must not panic");
+        assert!(!doc.is_empty(), "expected non-empty compressed output");
+    }
+
+    // F4 regression: word-limit truncation must keep the truncated sentence's
+    // terminal punctuation; pre-fix it was attached to a dropped word and two
+    // sentences merged into a run-on at the join. WP2 audit RED test.
+    #[test]
+    fn test_word_limit_preserves_sentence_boundary() {
+        let out = compress("The 404 error appears on 3 endpoints. Fix it now.")
+            .expect("compress must succeed on this document");
+        let terminators = out.chars().filter(|c| matches!(c, '.' | '!' | '?')).count();
+        assert_eq!(
+            terminators, 2,
+            "expected exactly 2 sentence terminators, got {terminators} in {out:?}"
+        );
+        // F4b: assert CONTENT survives, not only the terminators. The
+        // pronoun "it" is deliberately not asserted: F7 (pronoun resolution)
+        // is out of scope.
+        for word in ["404", "error", "appears", "endpoints", "Fix", "now"] {
+            assert!(out.contains(word), "{word:?} must survive: {out:?}");
+        }
+        let first = out.find("404").expect("404 present");
+        let second = out.find("Fix").expect("Fix present");
+        assert!(first < second, "sentence order must be preserved: {out:?}");
+    }
+
+    // F5 regression: the regular-verb stem heuristics must not corrupt words.
+    // Pre-fix: classified->classifi, missed->mis, crossed->cros,
+    // succeeded->succeede (WP2 audit RED test).
+    #[test]
+    fn test_regular_verb_base_forms_preserved() {
+        // Single-word round-trips to the base form.
+        for (past, base) in [
+            ("classified", "classify"),
+            ("succeeded", "succeed"),
+            // F5b: double s/z is ambiguous from the surface form alone.
+            ("missed", "miss"),
+            ("crossed", "cross"),
+            ("passed", "pass"),
+            ("buzzed", "buzz"),
+            ("fizzed", "fizz"),
+            ("gassed", "gas"),
+            ("quizzed", "quiz"),
+        ] {
+            let out = normalize_present_tense(past)
+                .unwrap_or_else(|e| panic!("normalize_present_tense({past}) failed: {e}"));
+            assert_eq!(out, base, "npt({past}) = {out:?} (expected {base:?})");
+        }
+
+        // Sentence level, mirroring the WP2 probe.
+        let out = normalize_present_tense("The tool classified the document.")
+            .expect("normalize must not fail");
+        assert!(
+            out.contains("classify"),
+            "classified must not corrupt to classifi: {out:?}"
+        );
+    }
+
+    // F6 regression: the informal "cos" must not expand to "because" —
+    // eliminate_connectives then deletes it, silently removing the cosine
+    // function from math text. WP2 audit RED test.
+    #[test]
+    fn test_compress_preserves_cos() {
+        // Unit level: expand_contractions must leave the word untouched.
+        assert_eq!(
+            expand_contractions("Compute cos of theta"),
+            "Compute cos of theta",
+            "cos must not expand to because"
+        );
+
+        // Pipeline level: the cosine function must survive compression.
+        let out = compress_adaptive("Compute cos of theta. The function is fast.")
+            .expect("compress_adaptive must not fail");
+        assert!(out.contains("cos"), "cosine must survive, got {out:?}");
+    }
+
+    // F8 regression: get_stats must return FINITE values when a denominator
+    // is zero; pre-fix ratio/saved_percent were NaN or -Infinity, which
+    // json.dumps(..., allow_nan=False) downstream would reject. WP2 audit
+    // RED test.
+    #[test]
+    fn test_get_stats_empty_inputs() {
+        Python::attach(|py| {
+            // Both empty: ratio and saved_percent were NaN pre-fix.
+            let stats = get_stats(b"", b"").expect("get_stats must not fail");
+            let ratio: f64 = stats
+                .bind(py)
+                .get_item("ratio")
+                .expect("ratio key present")
+                .extract()
+                .expect("ratio is f64");
+            let saved_percent: f64 = stats
+                .bind(py)
+                .get_item("saved_percent")
+                .expect("saved_percent key present")
+                .extract()
+                .expect("saved_percent is f64");
+            assert!(ratio.is_finite(), "ratio must be finite, got {ratio}");
+            assert!(
+                saved_percent.is_finite(),
+                "saved_percent must be finite, got {saved_percent}"
+            );
+
+            // Non-empty compressed, empty original: saved_percent was
+            // -Infinity pre-fix.
+            let stats = get_stats(b"abc", b"").expect("get_stats must not fail");
+            let saved_percent: f64 = stats
+                .bind(py)
+                .get_item("saved_percent")
+                .expect("saved_percent key present")
+                .extract()
+                .expect("saved_percent is f64");
+            assert!(
+                saved_percent.is_finite(),
+                "saved_percent must be finite, got {saved_percent}"
+            );
+        });
+    }
+
+    // F1b regression: a sentence that compresses to an EMPTY string must keep
+    // its original text. Pre-fix it was dropped, losing content and even
+    // making the whole-document TooShort check raise for a valid document.
+    #[test]
+    fn test_compress_empty_sentence_keeps_original() {
+        let out = compress("Hello. and or but")
+            .expect("preserving the empty-compressed sentence must prevent TooShort");
+        assert!(
+            out.contains("and or but"),
+            "original sentence text must survive: {out:?}"
+        );
+        assert!(
+            out.contains("Hello"),
+            "first sentence must survive: {out:?}"
         );
     }
 }
