@@ -79,7 +79,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq python3-dev || true
-          pip install --quiet maturin pytest pytest-asyncio ruff "mcp>=1.0.0,<2"
+          pip install --quiet maturin pytest pytest-asyncio "ruff<0.16" "mcp>=1.0.0,<2"
 
       - name: Build and install
         run: maturin build --release --auditwheel skip -o dist/

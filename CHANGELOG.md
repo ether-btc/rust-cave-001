@@ -11,7 +11,7 @@
 - No `#[pyfunction]` / Python-visible signature changed.
 
 ### Changed
-- CI now also runs on `rebuild/v0.6.1`, the default branch, and installs `mcp>=1.0.0,<2` (the range the package pins) instead of a bare `mcp`, which now resolves to 2.x and made every MCP server test fail.
+- CI now also runs on `rebuild/v0.6.1`, the default branch, and installs `mcp>=1.0.0,<2` (the range the package pins) and `ruff<0.16` instead of unpinned latest: a bare `mcp` now resolves to 2.x and made every MCP server test fail, and ruff 0.17 enables a much wider default rule set than this code base is written for.
 - Known, not changed here: the tag-triggered `publish` job reads secret `PYPI_TOKEN` (the repo stores `PYPI_PASSWORD`) and builds with `--auditwheel skip`, so it cannot publish; releases are uploaded with `maturin publish` from an aarch64 host, as for v0.6.1.
 
 ## [0.6.1] - 2026-07-16
