@@ -371,15 +371,23 @@ fn normalize_present_tense(text: &str) -> PyResult<String> {
                     if stem.chars().count() >= 2 {
                         let last = stem.chars().last().unwrap();
                         let second_last = stem.chars().nth_back(1).unwrap();
-                        // If last two chars are same consonant, remove one.
-                        // F5: never un-double s/z — English never doubles s/z
-                        // before "-ed", so "missed"/"crossed"/"fizzed" carry
-                        // genuine "ss"/"zz" stems that must survive intact.
+                        // If last two chars are same consonant, remove one
+                        // ("stopped" -> "stop").
                         if last == second_last
                             && last.is_ascii_lowercase()
-                            && !matches!(last, 'a' | 'e' | 'i' | 'o' | 'u' | 's' | 'z')
+                            && !matches!(last, 'a' | 'e' | 'i' | 'o' | 'u')
                         {
-                            return stem[..stem.len() - 1].to_string();
+                            let base = &stem[..stem.len() - 1];
+                            // F5b: "ssed"/"zzed" is ambiguous from the surface
+                            // form alone: "missed" = miss + ed, but "gassed" =
+                            // gas + sed; "fizzed" = fizz + ed, but "quizzed" =
+                            // quiz + zed. Default to keeping the doubled stem
+                            // (right for miss/cross/pass/buzz/fizz/...); only
+                            // these short CVC bases really double a single s/z.
+                            if matches!(last, 's' | 'z') && !matches!(base, "gas" | "quiz") {
+                                return stem.to_string();
+                            }
+                            return base.to_string();
                         }
                     }
                     return stem.to_string();
@@ -1567,9 +1575,15 @@ mod tests {
         // Single-word round-trips to the base form.
         for (past, base) in [
             ("classified", "classify"),
+            ("succeeded", "succeed"),
+            // F5b: double s/z is ambiguous from the surface form alone.
             ("missed", "miss"),
             ("crossed", "cross"),
-            ("succeeded", "succeed"),
+            ("passed", "pass"),
+            ("buzzed", "buzz"),
+            ("fizzed", "fizz"),
+            ("gassed", "gas"),
+            ("quizzed", "quiz"),
         ] {
             let out = normalize_present_tense(past)
                 .unwrap_or_else(|e| panic!("normalize_present_tense({past}) failed: {e}"));
