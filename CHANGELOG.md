@@ -1,3 +1,18 @@
+## [0.6.2] - 2026-12-10
+
+### Fixed
+- **A too-short sentence no longer aborts the whole call** — `compress` / `compress_adaptive` raised `ValueError` for the entire input when any one sentence compressed below two words (F1). A sentence that compresses to nothing now keeps its original text instead of being dropped.
+- **No more panic on a single multibyte-character stem** — `normalize_present_tense` used `Option::unwrap()` and raised a `PanicException` (a `BaseException`, so `except Exception` did not catch it) from all three entry points (F2).
+- **Present-tense normalisation of `-zzed` / `-ssed` words** — `quizzed`/`gassed` now become `quiz`/`gas` (F5).
+- Further audit findings F3, F4, F6, F8, F11, each with a regression test.
+
+### Validation
+- `cargo test` -> 51 passed (was 43)
+- No `#[pyfunction]` / Python-visible signature changed.
+
+### Changed
+- CI now also runs on `rebuild/v0.6.1`, the default branch.
+
 ## [0.6.1] - 2026-07-16
 
 ### Changed
