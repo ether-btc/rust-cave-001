@@ -911,8 +911,8 @@ fn apply_caveman_rules(text: &str, strategy: Option<&HashSet<&str>>) -> PyResult
     }
     let mut processed_sentences = Vec::new();
 
-    for sentence in sentences {
-        let mut result = sentence;
+    for sentence in &sentences {
+        let mut result = sentence.clone();
 
         // Contraction expansion — runs first so pipeline processes full forms
         if strategy.is_none_or(|s| s.contains("expand_contractions")) {
@@ -957,9 +957,12 @@ fn apply_caveman_rules(text: &str, strategy: Option<&HashSet<&str>>) -> PyResult
 
         // F1: a sentence that compresses to fewer than 2 words (a heading,
         // "Go.", an emoji-only line) passes through instead of aborting the
-        // whole call. Fully empty results are dropped so the join below
-        // cannot produce degenerate spacing.
-        if !result.trim().is_empty() {
+        // whole call. F1b: a sentence that compresses to NOTHING keeps its
+        // original text instead of being dropped (dropping it lost content
+        // and could even make the whole-document check below raise).
+        if result.trim().is_empty() {
+            processed_sentences.push(sentence.clone());
+        } else {
             processed_sentences.push(result);
         }
     }
@@ -1658,5 +1661,22 @@ mod tests {
                 "saved_percent must be finite, got {saved_percent}"
             );
         });
+    }
+
+    // F1b regression: a sentence that compresses to an EMPTY string must keep
+    // its original text. Pre-fix it was dropped, losing content and even
+    // making the whole-document TooShort check raise for a valid document.
+    #[test]
+    fn test_compress_empty_sentence_keeps_original() {
+        let out = compress("Hello. and or but")
+            .expect("preserving the empty-compressed sentence must prevent TooShort");
+        assert!(
+            out.contains("and or but"),
+            "original sentence text must survive: {out:?}"
+        );
+        assert!(
+            out.contains("Hello"),
+            "first sentence must survive: {out:?}"
+        );
     }
 }
